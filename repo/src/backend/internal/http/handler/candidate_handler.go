@@ -28,7 +28,7 @@ func (h *CandidateHandler) Import(c *gin.Context) {
 		response.JSON(c, http.StatusBadRequest, "CANDIDATE_IMPORT_FILE_REQUIRED", "file is required", nil)
 		return
 	}
-	result, err := h.service.Import(c.Request.Context(), user.Scopes, file, user.UserID)
+	result, err := h.service.Import(c.Request.Context(), user.Scopes, file, user.UserID, requestSource(c))
 	if err != nil {
 		if strings.Contains(err.Error(), "AUTH_SCOPE_DENIED") {
 			response.JSON(c, http.StatusForbidden, "AUTH_SCOPE_DENIED", "data scope denied", result)
@@ -59,9 +59,9 @@ func (h *CandidateHandler) Create(c *gin.Context) {
 		response.JSON(c, http.StatusBadRequest, "CANDIDATE_INVALID_REQUEST", "invalid request body", nil)
 		return
 	}
-	id, err := h.service.Create(c.Request.Context(), user.Scopes, req, user.UserID)
+	id, err := h.service.Create(c.Request.Context(), user.Scopes, req, user.UserID, requestSource(c))
 	if err != nil {
-		if strings.Contains(err.Error(), "out of allowed data scope") {
+		if err == candidate.ErrAuthScopeDenied || strings.Contains(err.Error(), "out of allowed data scope") || strings.Contains(err.Error(), "AUTH_SCOPE_DENIED") {
 			response.JSON(c, http.StatusForbidden, "AUTH_SCOPE_DENIED", "data scope denied", nil)
 			return
 		}
@@ -83,8 +83,8 @@ func (h *CandidateHandler) Update(c *gin.Context) {
 		response.JSON(c, http.StatusBadRequest, "CANDIDATE_INVALID_REQUEST", "invalid request body", nil)
 		return
 	}
-	if err := h.service.Update(c.Request.Context(), id, user.Scopes, req, user.UserID); err != nil {
-		if strings.Contains(err.Error(), "out of allowed data scope") {
+	if err := h.service.Update(c.Request.Context(), id, user.Scopes, req, user.UserID, requestSource(c)); err != nil {
+		if err == candidate.ErrAuthScopeDenied || strings.Contains(err.Error(), "out of allowed data scope") || strings.Contains(err.Error(), "AUTH_SCOPE_DENIED") {
 			response.JSON(c, http.StatusForbidden, "AUTH_SCOPE_DENIED", "data scope denied", nil)
 			return
 		}
@@ -101,8 +101,8 @@ func (h *CandidateHandler) Merge(c *gin.Context) {
 		response.JSON(c, http.StatusBadRequest, "CANDIDATE_INVALID_REQUEST", "invalid request body", nil)
 		return
 	}
-	if err := h.service.Merge(c.Request.Context(), user.Scopes, req, user.UserID); err != nil {
-		if strings.Contains(err.Error(), "out of allowed data scope") {
+	if err := h.service.Merge(c.Request.Context(), user.Scopes, req, user.UserID, requestSource(c)); err != nil {
+		if err == candidate.ErrAuthScopeDenied || strings.Contains(err.Error(), "out of allowed data scope") || strings.Contains(err.Error(), "AUTH_SCOPE_DENIED") {
 			response.JSON(c, http.StatusForbidden, "AUTH_SCOPE_DENIED", "data scope denied", nil)
 			return
 		}

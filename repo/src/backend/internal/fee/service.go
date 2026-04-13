@@ -8,7 +8,14 @@ import (
 	"pharma-compliance-platform/src/backend/internal/rbac"
 )
 
-type Service struct{ repo *Repository }
+type Service struct{ repo feeRepository }
+
+type feeRepository interface {
+	ListByScope(ctx context.Context, scope rbac.EffectiveScope) ([]Fee, error)
+	Create(ctx context.Context, input FeeInput, actorID int64, requestSource string) (int64, error)
+	GetByID(ctx context.Context, id int64) (*Fee, error)
+	Update(ctx context.Context, id int64, input FeeInput, actorID int64, requestSource string) error
+}
 
 var ErrAuthScopeDenied = errors.New("AUTH_SCOPE_DENIED")
 
@@ -39,6 +46,9 @@ func (s *Service) Update(ctx context.Context, scope rbac.EffectiveScope, id int6
 	if !feeInScope(scope, *target) {
 		return ErrAuthScopeDenied
 	}
+	if !feeInputInScope(scope, input) {
+		return ErrAuthScopeDenied
+	}
 	if input.FeeType == "" || input.Amount < 0 {
 		return errors.New("invalid fee payload")
 	}
@@ -54,5 +64,9 @@ func (s *Service) Update(ctx context.Context, scope rbac.EffectiveScope, id int6
 
 func feeInScope(scope rbac.EffectiveScope, value Fee) bool {
 	return scope.AllowsAny(value.InstitutionID, value.DepartmentID, value.TeamID)
+}
+
+func feeInputInScope(scope rbac.EffectiveScope, input FeeInput) bool {
+	return scope.AllowsAny(input.InstitutionID, input.DepartmentID, input.TeamID)
 }
 

@@ -5,6 +5,7 @@
       <input v-model.trim="filters.keyword" placeholder="Keyword" />
       <input v-model.trim="filters.skills" placeholder="Skills" />
       <input v-model.trim="filters.education" placeholder="Education" />
+      <input v-model.trim="filters.experience" placeholder="Experience" />
       <select v-model="sortBy">
         <option value="updated_desc">Updated (Newest)</option>
         <option value="name_asc">Name (A-Z)</option>
@@ -74,15 +75,18 @@ import { createCandidate, importCandidates, listCandidates, mergeCandidates, upd
 import LoadingState from "../components/LoadingState.vue";
 import EmptyState from "../components/EmptyState.vue";
 import { useUiStore } from "../stores/uiStore";
+import { useAuthStore } from "../stores/authStore";
+import { resolveScopeSelection } from "../utils/scope";
 
 const ui = useUiStore();
+const auth = useAuthStore();
 const loading = ref(false);
 const candidates = ref([]);
 const page = ref(1);
 const pageSize = 8;
 const pagination = reactive({ page: 1, page_size: pageSize, total: 0, total_pages: 0 });
 const sortBy = ref("updated_desc");
-const filters = reactive({ keyword: "", skills: "", education: "" });
+const filters = reactive({ keyword: "", skills: "", education: "", experience: "" });
 const formOpen = ref(false);
 const form = reactive({});
 const tagsText = ref("");
@@ -92,7 +96,7 @@ const mergeTargetId = ref(0);
 const mergeSecondaryId = ref(0);
 
 onMounted(loadCandidates);
-watch([sortBy, () => filters.keyword, () => filters.skills, () => filters.education], async () => {
+watch([sortBy, () => filters.keyword, () => filters.skills, () => filters.education, () => filters.experience], async () => {
   page.value = 1;
   await loadCandidates();
 });
@@ -104,6 +108,7 @@ async function loadCandidates() {
       keyword: filters.keyword,
       skills: filters.skills,
       education: filters.education,
+      experience: filters.experience,
       sort_by: sortBy.value,
       page: page.value,
       page_size: pageSize,
@@ -131,13 +136,15 @@ async function goNext() {
 }
 
 function openCreate() {
-  Object.assign(form, { id: null, name: "", phone: "", id_number: "", skills: "", education: "", experience: "", institution_id: 1, department_id: 1, team_id: 1 });
+  const scope = resolveScopeSelection(auth.user);
+  Object.assign(form, { id: null, name: "", phone: "", id_number: "", skills: "", education: "", experience: "", ...scope });
   tagsText.value = "";
   customFieldText.value = "";
   formOpen.value = true;
 }
 function openEdit(row) {
-  Object.assign(form, row, { institution_id: row.institution_id || 1, department_id: row.department_id || 1, team_id: row.team_id || 1 });
+  const scope = resolveScopeSelection(auth.user, row);
+  Object.assign(form, row, scope);
   tagsText.value = (row.tags ?? []).join(",");
   customFieldText.value = Object.entries(row.custom_fields ?? {}).map(([k, v]) => `${k}=${v}`).join(",");
   formOpen.value = true;
@@ -196,6 +203,7 @@ function mapFormPayload() {
     const [k, ...rest] = pair.split("=");
     if (k) customFields[k.trim()] = rest.join("=").trim();
   });
+  const scope = resolveScopeSelection(auth.user, form);
   return {
     name: form.name,
     phone: form.phone,
@@ -203,9 +211,9 @@ function mapFormPayload() {
     skills: form.skills,
     education: form.education,
     experience: form.experience,
-    institution_id: Number(form.institution_id || 1),
-    department_id: Number(form.department_id || 1),
-    team_id: Number(form.team_id || 1),
+    institution_id: scope.institution_id,
+    department_id: scope.department_id,
+    team_id: scope.team_id,
     tags: (tagsText.value || "").split(",").map((s) => s.trim()).filter(Boolean),
     custom_fields: customFields,
   };

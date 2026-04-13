@@ -21,7 +21,7 @@ func TestCreateQualificationRejectsOutOfScopeInput(t *testing.T) {
 		InstitutionID: 2,
 		DepartmentID:  2,
 		TeamID:        2,
-	}, 1)
+	}, 1, "1.1.1.1|/api/v1/qualifications|req-1")
 	if err == nil {
 		t.Fatal("expected out-of-scope qualification create to be rejected")
 	}

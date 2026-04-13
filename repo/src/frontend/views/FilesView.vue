@@ -44,10 +44,10 @@ async function startUpload() {
       file_name: file.name,
       file_size: file.size,
       chunk_size: chunkSize,
-      module_name: "general",
-      entity_type: "file",
+      module_name: "",
+      entity_type: "",
       entity_id: 0,
-      field_name: "attachment",
+      field_name: "",
     });
     const uploadId = init.data.upload_id;
     const total = Math.ceil(file.size / chunkSize);

@@ -324,13 +324,13 @@ func (r *Repository) GetByIDScoped(ctx context.Context, id int64, scope rbac.Eff
 	return &out, nil
 }
 
-func (r *Repository) WriteAuditTx(ctx context.Context, tx *sql.Tx, entityID int64, action string, before, after interface{}, actor int64) error {
+func (r *Repository) WriteAuditTx(ctx context.Context, tx *sql.Tx, entityID int64, action, source string, before, after interface{}, actor int64) error {
 	beforeJSON, _ := json.Marshal(before)
 	afterJSON, _ := json.Marshal(after)
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO audit_logs(entity_type, entity_id, action, source, snapshot_before, snapshot_after, actor_user_id, created_at)
-		VALUES ('candidate', ?, ?, 'candidate', ?, ?, ?, NOW())`,
-		entityID, action, string(beforeJSON), string(afterJSON), actor,
+		VALUES ('candidate', ?, ?, ?, ?, ?, ?, NOW())`,
+		entityID, action, source, string(beforeJSON), string(afterJSON), actor,
 	)
 	return err
 }

@@ -50,24 +50,49 @@ func (s *Service) BuildUserContext(ctx context.Context, userID int64) (*UserCont
 }
 
 func (s *Service) AuthorizedMenus(user *UserContext) []MenuItem {
-	catalog := []MenuItem{
-		{Label: "Dashboard", Path: "/", Permission: "dashboard:view"},
-		{Label: "Compliance Cases", Path: "/cases", Permission: "case:list"},
-		{Label: "Qualifications", Path: "/qualifications", Permission: "qualification:list"},
-		{Label: "Candidates", Path: "/candidates", Permission: "candidate:list"},
-		{Label: "Talent Matching", Path: "/matching", Permission: "match:candidates"},
-		{Label: "Files", Path: "/files", Permission: "file:read"},
-		{Label: "Audit Logs", Path: "/audit-logs", Permission: "audit:read"},
-		{Label: "RBAC Debug", Path: "/rbac-debug", Permission: "rbac:debug:read"},
+	type catalogEntry struct {
+		label string
+		path  string
+		anyOf []string
+	}
+	catalog := []catalogEntry{
+		{label: "Dashboard", path: "/", anyOf: []string{"dashboard:view"}},
+		{label: "Compliance Cases", path: "/cases", anyOf: []string{"case:list"}},
+		{label: "Qualifications", path: "/qualifications", anyOf: []string{"qualification:list"}},
+		{label: "Candidates", path: "/candidates", anyOf: []string{"candidate:list"}},
+		{
+			label: "Talent Matching",
+			path:  "/matching",
+			anyOf: []string{"match:candidates", "match:positions", "recommend:candidates", "recommend:positions"},
+		},
+		{label: "Files", path: "/files", anyOf: []string{"file:read"}},
+		{label: "Audit Logs", path: "/audit-logs", anyOf: []string{"audit:read"}},
+		{label: "RBAC Debug", path: "/rbac-debug", anyOf: []string{"rbac:debug:read"}},
+		{label: "Fees", path: "/fees", anyOf: []string{"fee:list"}},
+		{label: "RBAC Administration", path: "/rbac-admin", anyOf: []string{"rbac:manage"}},
 	}
 
 	var menus []MenuItem
 	for _, item := range catalog {
-		if _, ok := user.Permissions[item.Permission]; ok {
-			menus = append(menus, item)
+		if !hasAnyPermission(user, item.anyOf) {
+			continue
 		}
+		perm := ""
+		if len(item.anyOf) > 0 {
+			perm = item.anyOf[0]
+		}
+		menus = append(menus, MenuItem{Label: item.label, Path: item.path, Permission: perm})
 	}
 	return menus
+}
+
+func hasAnyPermission(user *UserContext, codes []string) bool {
+	for _, c := range codes {
+		if _, ok := user.Permissions[c]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) HasPermission(user *UserContext, permission string) bool {

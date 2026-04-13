@@ -70,15 +70,18 @@ func (s *Service) Query(ctx context.Context, q Query) ([]Row, error) {
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT al.id, al.entity_type, al.entity_id, al.action, IFNULL(al.source,''), IFNULL(al.snapshot_before,''), IFNULL(al.snapshot_after,''), al.actor_user_id, DATE_FORMAT(al.created_at, '%Y-%m-%dT%H:%i:%sZ')
+		SELECT DISTINCT al.id, al.entity_type, al.entity_id, al.action, IFNULL(al.source,''), IFNULL(al.snapshot_before,''), IFNULL(al.snapshot_after,''), al.actor_user_id, DATE_FORMAT(al.created_at, '%Y-%m-%dT%H:%i:%sZ')
 		FROM audit_logs al
 		LEFT JOIN candidates c ON al.entity_type='candidate' AND c.id=al.entity_id
 		LEFT JOIN qualifications qf ON al.entity_type='qualification' AND qf.id=al.entity_id
 		LEFT JOIN case_ledger cl ON al.entity_type='case' AND cl.id=al.entity_id
+		LEFT JOIN fees fe ON al.entity_type='fee' AND fe.id=al.entity_id
 		LEFT JOIN file_references fr ON al.entity_type='file' AND fr.file_id=al.entity_id
 		LEFT JOIN candidates c2 ON fr.entity_type='candidate' AND c2.id=fr.entity_id
 		LEFT JOIN qualifications q2 ON fr.entity_type='qualification' AND q2.id=fr.entity_id
 		LEFT JOIN case_ledger cl2 ON fr.entity_type='case' AND cl2.id=fr.entity_id
+		LEFT JOIN user_scopes us ON al.entity_type='permission_change' AND us.user_id=al.entity_id
+		LEFT JOIN data_scopes ds ON us.scope_id=ds.id
 		WHERE (?='' OR al.entity_type=?)
 		  AND (?='' OR al.action=?)
 		  AND (?='' OR al.source=?)
@@ -99,6 +102,11 @@ func (s *Service) Query(ctx context.Context, q Query) ([]Row, error) {
 		      OR cl.department_id IN (SELECT value_id FROM user_scope_filter WHERE scope_type='department')
 		      OR cl.team_id IN (SELECT value_id FROM user_scope_filter WHERE scope_type='team')
 		    ))
+		    OR (al.entity_type='fee' AND (
+		      fe.institution_id IN (SELECT value_id FROM user_scope_filter WHERE scope_type='institution')
+		      OR fe.department_id IN (SELECT value_id FROM user_scope_filter WHERE scope_type='department')
+		      OR fe.team_id IN (SELECT value_id FROM user_scope_filter WHERE scope_type='team')
+		    ))
 		    OR (al.entity_type='file' AND (
 		      (fr.entity_type='candidate' AND (
 		        c2.institution_id IN (SELECT value_id FROM user_scope_filter WHERE scope_type='institution')
@@ -115,6 +123,11 @@ func (s *Service) Query(ctx context.Context, q Query) ([]Row, error) {
 		        OR cl2.department_id IN (SELECT value_id FROM user_scope_filter WHERE scope_type='department')
 		        OR cl2.team_id IN (SELECT value_id FROM user_scope_filter WHERE scope_type='team')
 		      ))
+		    ))
+		    OR (al.entity_type='permission_change' AND (
+		      (ds.scope_type='institution' AND ds.scope_value IN (SELECT value_id FROM user_scope_filter WHERE scope_type='institution'))
+		      OR (ds.scope_type='department' AND ds.scope_value IN (SELECT value_id FROM user_scope_filter WHERE scope_type='department'))
+		      OR (ds.scope_type='team' AND ds.scope_value IN (SELECT value_id FROM user_scope_filter WHERE scope_type='team'))
 		    ))
 		  )
 		ORDER BY al.id DESC`,

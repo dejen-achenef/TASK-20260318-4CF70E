@@ -2,6 +2,7 @@ package compliance
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -10,8 +11,27 @@ import (
 )
 
 type Service struct {
-	repo *Repository
+	repo complianceRepository
 	loc  *time.Location
+}
+
+type complianceRepository interface {
+	ListQualificationsByScope(ctx context.Context, scope rbac.EffectiveScope) ([]qualificationRow, error)
+	BeginTx(ctx context.Context) (*sql.Tx, error)
+	CreateQualificationTx(ctx context.Context, tx *sql.Tx, q qualificationRow, actorID int64, requestSource string) (int64, error)
+	QualificationInScope(ctx context.Context, tx *sql.Tx, id int64, scope rbac.EffectiveScope) (bool, error)
+	UpdateQualificationTx(ctx context.Context, tx *sql.Tx, id int64, q qualificationRow, actorID int64, requestSource string) error
+	DeactivateQualificationTx(ctx context.Context, tx *sql.Tx, id int64, reason string, actorID int64, requestSource string) error
+	ClientInScopeTx(ctx context.Context, tx *sql.Tx, clientID int64, scope rbac.EffectiveScope) (bool, error)
+	ResolveMedicationRule(ctx context.Context, medicationID int64) (*medicationRule, error)
+	CountRecentPurchasesTx(ctx context.Context, tx *sql.Tx, clientID, medicationID int64, purchasedAt time.Time) (int, error)
+	LogRestrictionCheckTx(ctx context.Context, tx *sql.Tx, req RestrictionCheckRequest, result RestrictionCheckResult, actorID int64) error
+	InsertPurchaseTx(ctx context.Context, tx *sql.Tx, req RestrictionCheckRequest) error
+	UpsertAlertTx(ctx context.Context, tx *sql.Tx, alert Alert) error
+	ListAlertsByScope(ctx context.Context, scope rbac.EffectiveScope) ([]Alert, error)
+	AutoDeactivateExpiredTx(ctx context.Context, tx *sql.Tx, now time.Time) ([]int64, error)
+	ListRestrictionRules(ctx context.Context) ([]medicationRule, error)
+	ReconcileRestrictionViolationsTx(ctx context.Context, tx *sql.Tx, now time.Time) error
 }
 
 func NewService(repo *Repository, loc *time.Location) *Service {
@@ -49,7 +69,7 @@ func (s *Service) ListQualifications(ctx context.Context, scope rbac.EffectiveSc
 	return out, nil
 }
 
-func (s *Service) CreateQualification(ctx context.Context, scope rbac.EffectiveScope, input QualificationInput, actorID int64) (int64, error) {
+func (s *Service) CreateQualification(ctx context.Context, scope rbac.EffectiveScope, input QualificationInput, actorID int64, requestSource string) (int64, error) {
 	if !scope.AllowsAny(input.InstitutionID, input.DepartmentID, input.TeamID) {
 		return 0, errors.New("qualification out of allowed data scope")
 	}
@@ -62,14 +82,17 @@ func (s *Service) CreateQualification(ctx context.Context, scope rbac.EffectiveS
 	if err != nil {
 		return 0, err
 	}
-	id, err := s.repo.CreateQualificationTx(ctx, tx, row, actorID)
+	id, err := s.repo.CreateQualificationTx(ctx, tx, row, actorID, requestSource)
 	if err != nil {
 		return 0, err
 	}
 	return id, tx.Commit()
 }
 
-func (s *Service) UpdateQualification(ctx context.Context, scope rbac.EffectiveScope, id int64, input QualificationInput, actorID int64) error {
+func (s *Service) UpdateQualification(ctx context.Context, scope rbac.EffectiveScope, id int64, input QualificationInput, actorID int64, requestSource string) error {
+	if !qualificationInputInScope(scope, input) {
+		return errors.New("AUTH_SCOPE_DENIED")
+	}
 	tx, err := s.repo.BeginTx(ctx)
 	if err != nil {
 		return err
@@ -86,13 +109,17 @@ func (s *Service) UpdateQualification(ctx context.Context, scope rbac.EffectiveS
 	if err != nil {
 		return err
 	}
-	if err := s.repo.UpdateQualificationTx(ctx, tx, id, row, actorID); err != nil {
+	if err := s.repo.UpdateQualificationTx(ctx, tx, id, row, actorID, requestSource); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func (s *Service) DeactivateQualification(ctx context.Context, scope rbac.EffectiveScope, id int64, actorID int64) error {
+func qualificationInputInScope(scope rbac.EffectiveScope, input QualificationInput) bool {
+	return scope.AllowsAny(input.InstitutionID, input.DepartmentID, input.TeamID)
+}
+
+func (s *Service) DeactivateQualification(ctx context.Context, scope rbac.EffectiveScope, id int64, actorID int64, requestSource string) error {
 	tx, err := s.repo.BeginTx(ctx)
 	if err != nil {
 		return err
@@ -105,7 +132,7 @@ func (s *Service) DeactivateQualification(ctx context.Context, scope rbac.Effect
 	if !ok {
 		return errors.New("qualification out of allowed data scope")
 	}
-	if err := s.repo.DeactivateQualificationTx(ctx, tx, id, "manual deactivation", actorID); err != nil {
+	if err := s.repo.DeactivateQualificationTx(ctx, tx, id, "manual deactivation", actorID, requestSource); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -134,6 +161,9 @@ func (s *Service) CheckRestrictions(ctx context.Context, scope rbac.EffectiveSco
 	var reasons []string
 	rule, err := s.repo.ResolveMedicationRule(ctx, req.MedicationID)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateMedicationRuleExists(rule); err != nil {
 		return nil, err
 	}
 	if rule != nil && rule.PrescriptionRequired && req.PrescriptionAttachment == "" {
@@ -172,6 +202,13 @@ func (s *Service) CheckRestrictions(ctx context.Context, scope rbac.EffectiveSco
 		return nil, err
 	}
 	return &result, nil
+}
+
+func validateMedicationRuleExists(rule *medicationRule) error {
+	if rule == nil {
+		return errors.New("unknown medication_id")
+	}
+	return nil
 }
 
 func (s *Service) ListAlerts(ctx context.Context, scope rbac.EffectiveScope) ([]Alert, error) {

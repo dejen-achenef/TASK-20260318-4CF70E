@@ -37,7 +37,7 @@ func (h *ComplianceHandler) CreateQualification(c *gin.Context) {
 		response.JSON(c, http.StatusBadRequest, "QUALIFICATIONS_INVALID_REQUEST", "invalid request body", nil)
 		return
 	}
-	id, err := h.service.CreateQualification(c.Request.Context(), user.Scopes, req, user.UserID)
+	id, err := h.service.CreateQualification(c.Request.Context(), user.Scopes, req, user.UserID, requestSource(c))
 	if err != nil {
 		if strings.Contains(err.Error(), "out of allowed data scope") {
 			response.JSON(c, http.StatusForbidden, "AUTH_SCOPE_DENIED", "data scope denied", nil)
@@ -61,8 +61,8 @@ func (h *ComplianceHandler) UpdateQualification(c *gin.Context) {
 		response.JSON(c, http.StatusBadRequest, "QUALIFICATIONS_INVALID_REQUEST", "invalid request body", nil)
 		return
 	}
-	if err := h.service.UpdateQualification(c.Request.Context(), user.Scopes, id, req, user.UserID); err != nil {
-		if strings.Contains(err.Error(), "out of allowed data scope") {
+	if err := h.service.UpdateQualification(c.Request.Context(), user.Scopes, id, req, user.UserID, requestSource(c)); err != nil {
+		if strings.Contains(err.Error(), "out of allowed data scope") || strings.Contains(err.Error(), "AUTH_SCOPE_DENIED") {
 			response.JSON(c, http.StatusForbidden, "AUTH_SCOPE_DENIED", "data scope denied", nil)
 			return
 		}
@@ -79,7 +79,7 @@ func (h *ComplianceHandler) DeactivateQualification(c *gin.Context) {
 		response.JSON(c, http.StatusBadRequest, "QUALIFICATIONS_INVALID_ID", "invalid id", nil)
 		return
 	}
-	if err := h.service.DeactivateQualification(c.Request.Context(), user.Scopes, id, user.UserID); err != nil {
+	if err := h.service.DeactivateQualification(c.Request.Context(), user.Scopes, id, user.UserID, requestSource(c)); err != nil {
 		if strings.Contains(err.Error(), "out of allowed data scope") {
 			response.JSON(c, http.StatusForbidden, "AUTH_SCOPE_DENIED", "data scope denied", nil)
 			return

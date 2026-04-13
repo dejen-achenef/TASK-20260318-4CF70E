@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -66,12 +67,18 @@ func (h *AuthHandler) Me(c *gin.Context) {
 		response.JSON(c, http.StatusInternalServerError, "AUTH_ME_FAILED", "failed to fetch current user", nil)
 		return
 	}
+	perms := make([]string, 0, len(user.Permissions))
+	for code := range user.Permissions {
+		perms = append(perms, code)
+	}
+	sort.Strings(perms)
 	response.JSON(c, http.StatusOK, "OK", "success", gin.H{
 		"user_id":          current.UserID,
 		"username":         current.Username,
 		"phone":            current.PhoneMasked,
 		"id_number":        current.IDNumberMasked,
 		"roles":            user.Roles,
+		"permissions":      perms,
 		"effective_scope":  user.Scopes,
 	})
 }

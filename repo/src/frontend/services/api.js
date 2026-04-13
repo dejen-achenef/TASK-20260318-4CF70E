@@ -186,3 +186,23 @@ export async function exportAuditLogs(params) {
   const { data } = await http.get("/audit-logs/export", { params });
   return data;
 }
+
+export async function listFees() {
+  const { data } = await http.get("/fees");
+  return data;
+}
+
+export async function createFee(payload) {
+  const { data } = await http.post("/fees", payload);
+  return data;
+}
+
+export async function updateFee(id, payload) {
+  const { data } = await http.put(`/fees/${id}`, payload);
+  return data;
+}
+
+export async function updateUserRoles(userId, roleIds) {
+  const { data } = await http.post(`/rbac/users/${userId}/roles`, { role_ids: roleIds });
+  return data;
+}

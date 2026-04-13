@@ -18,7 +18,7 @@ func TestCreateRejectsOutOfScopeInput(t *testing.T) {
 		InstitutionID: 2,
 		DepartmentID:  2,
 		TeamID:        2,
-	}, 1)
+	}, 1, "1.1.1.1|/api/v1/candidates|req-1")
 	if err == nil {
 		t.Fatal("expected out-of-scope create to be rejected")
 	}

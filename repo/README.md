@@ -11,6 +11,8 @@ Offline-first intranet platform for pharmaceutical compliance, recruitment, case
 
 ## Startup
 
+All commands below are executed from the `repo` directory.
+
 ### Docker (recommended)
 
 ```bash
@@ -41,6 +43,44 @@ cd src/backend
 go run ./cmd/server
 ```
 
+### Local full-stack run (non-Docker)
+
+1) Initialize local MySQL:
+
+```bash
+mysql -uroot -proot -e "CREATE DATABASE IF NOT EXISTS pharma;"
+mysql -uroot -proot pharma < src/backend/internal/sql/schema.sql
+mysql -uroot -proot pharma < src/backend/internal/sql/seed.sql
+```
+
+2) Export backend environment variables:
+
+```bash
+export MYSQL_DSN="root:root@tcp(127.0.0.1:3306)/pharma?parseTime=true&multiStatements=true"
+export FIELD_ENCRYPTION_KEY="change-me-32-bytes-minimum-key-1234"
+export SECURE_INDEX_PEPPER="change-me-index-pepper"
+export TOKEN_HASH_PEPPER="change-me-token-pepper"
+export APP_ENV="dev"
+```
+
+3) Run backend:
+
+```bash
+cd src/backend
+go run ./cmd/server
+```
+
+4) Run frontend:
+
+```bash
+npm install
+npm run dev
+```
+
+5) Verify local endpoints:
+- Frontend: `http://localhost:5173`
+- API: `http://localhost:8080/api/v1`
+
 ## Database Schema and Seed
 
 - Schema: `src/backend/internal/sql/schema.sql`
@@ -65,11 +105,23 @@ Security policy:
 - **Authentication**: username/password login, bcrypt, token sessions, revocation on logout.
 - **Authorization**: RBAC + effective data-scope union.
 - **Object-level isolation**: ID-based mutations validate scope ownership server-side and return `403 AUTH_SCOPE_DENIED` when out of scope.
+- **Scope reassignment hardening**:
+  - candidate/qualification/fee updates require payload scope to remain within caller effective scope.
+  - duplicate-collision candidate upserts (create/import) are denied when the matched existing row is outside caller scope.
 - **File upload authorization-depth**:
-  - upload init validates linked entity references (`candidate` / `qualification` / `case`) against caller scope.
+  - upload init accepts either a complete linked reference (`candidate` / `qualification` / `case`) or a fully unlinked upload (all reference fields empty/zero).
+  - upload init validates linked entity references against caller scope.
   - chunk and complete enforce upload session ownership (`file_upload_sessions.created_by == caller`).
   - upload complete re-validates entity scope before creating `file_references`.
+  - upload complete enforces extension/MIME/signature/content consistency and rejects spoofed files.
   - unsupported/ambiguous entity references are rejected safely.
+- **Case duplicate control**:
+  - case create duplicate blocking is based on normalized business payload and enforced for 5-minute windows across all operators.
+  - concurrent duplicate claim races are handled deterministically: in-progress claim rows (unbound `case_pk`) return duplicate conflict instead of internal errors.
+- **Talent Matching menu**:
+  - `/rbac/menus` exposes **Talent Matching** when the user has any of `match:candidates`, `match:positions`, `recommend:candidates`, or `recommend:positions`; the UI matches the same rule for navigation and action buttons.
+- **Case attachment governance**:
+  - case record attachments must reference governed files by `attachment_file_id` with valid case `file_references`; raw paths are not accepted.
 - **Fee object-level authorization**:
   - fee update first resolves the target fee row by ID and authorizes against the stored row scope.
   - payload scope values are validated but never used as the authoritative auth source.
@@ -84,19 +136,23 @@ Security policy:
   - App layer has no update/delete audit path.
   - Backup import no longer accepts historical `audit_logs` injection/replay.
   - DB triggers block `UPDATE`/`DELETE` on `audit_logs` table.
+- **Audit query/export scope coverage**:
+  - `/audit-logs` and `/audit-logs/export` support scoped retrieval for `candidate`, `qualification`, `case`, `file`, `fee`, and `permission_change`.
+  - `permission_change` visibility is scope-bound to the target user's assigned data scopes to avoid cross-scope leakage.
 
 ## Logging and Observability
 
 - Request ID middleware emits `X-Request-ID`.
 - Structured request/error logs include method/path/status/latency/request_id.
 - Sensitive values (phone, ID number, secrets, tokens) are excluded from logs by design.
-- Audit entries include operator, timestamp, before/after diffs, and request source metadata (`client_ip|route|request_id`) in `source`.
+- Audit entries include operator, timestamp, structured before/after JSON snapshots, and request source metadata (`client_ip|route|request_id`) in `source`.
 
 ## Key APIs
 
-- `GET /api/v1/auth/me`: returns masked user profile plus `roles` and `effective_scope`.
+- `GET /api/v1/auth/me`: returns masked user profile plus `roles`, `permissions` (effective permission codes), and `effective_scope`.
 - `POST /api/v1/rbac/users/:id/roles`: auditable RBAC permission-change workflow (requires `rbac:manage`).
 - `GET/POST/PUT /api/v1/fees`: fee domain CRUD with audited field-change tracking.
+- UI: **Fees** (`/fees`) and **RBAC Administration** (`/rbac-admin`, requires `rbac:manage`) are available from the sidebar when authorized; client-side route guards use the same permission rules as the menu API.
 - `GET /api/v1/candidates/`: server-side filtered pagination with stable ordering and pagination metadata.
 
 ## Tests
@@ -137,6 +193,8 @@ Current test scope includes:
 - fee object-level scope helper coverage
 - compliance alert query anti-leak coverage
 - candidate pagination normalization coverage
+- cross-token duplicate case blocking coverage in API tests
+- governed case attachment positive/negative linkage coverage in API tests
 
 ## Known Limitations / Manual Verification Checklist
 

@@ -32,9 +32,9 @@ type CaseStatusInput struct {
 }
 
 type CaseRecordInput struct {
-	RecordType     string `json:"record_type"`
-	Note           string `json:"note"`
-	AttachmentPath string `json:"attachment_path"`
+	RecordType       string `json:"record_type"`
+	Note             string `json:"note"`
+	AttachmentFileID int64  `json:"attachment_file_id"`
 }
 
 type CaseSearchQuery struct {
@@ -80,9 +80,9 @@ type CaseRecord struct {
 }
 
 type CaseAttachment struct {
-	RecordID     int64  `json:"record_id"`
-	FilePath     string `json:"file_path"`
-	ArchivedAt   string `json:"archived_at"`
+	RecordID   int64  `json:"record_id"`
+	FileID     int64  `json:"file_id"`
+	ArchivedAt string `json:"archived_at"`
 }
 
 type CaseTimelineEvent struct {

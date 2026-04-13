@@ -13,9 +13,28 @@ import (
 )
 
 type Service struct {
-	repo      *Repository
+	repo      candidateRepository
 	encryptor *security.Encryptor
 	indexPep  string
+}
+
+var ErrAuthScopeDenied = errors.New("AUTH_SCOPE_DENIED")
+
+type candidateRepository interface {
+	BeginTx(ctx context.Context) (*sql.Tx, error)
+	ListByScope(ctx context.Context, scope rbac.EffectiveScope, q CandidateListQuery) ([]candidateRow, int, error)
+	GetByIDScoped(ctx context.Context, id int64, scope rbac.EffectiveScope) (*candidateRow, error)
+	GetByIDTx(ctx context.Context, tx *sql.Tx, id int64) (*candidateRow, error)
+	UpdateTx(ctx context.Context, tx *sql.Tx, id int64, row candidateRow) error
+	UpsertCustomFieldsTx(ctx context.Context, tx *sql.Tx, candidateID int64, fields map[string]string) error
+	UpsertTagsTx(ctx context.Context, tx *sql.Tx, candidateID int64, tags []string) error
+	WriteAuditTx(ctx context.Context, tx *sql.Tx, entityID int64, action, source string, before, after interface{}, actor int64) error
+	GetCustomFields(ctx context.Context, candidateID int64) (map[string]string, error)
+	GetTags(ctx context.Context, candidateID int64) ([]string, error)
+	FindDuplicateTx(ctx context.Context, tx *sql.Tx, phoneIdx, idIdx string) (*candidateRow, error)
+	CreateTx(ctx context.Context, tx *sql.Tx, row candidateRow) (int64, error)
+	SoftDeleteTx(ctx context.Context, tx *sql.Tx, id int64) error
+	WriteImportBatchTx(ctx context.Context, tx *sql.Tx, filename string, result *ImportResult, actor int64) error
 }
 
 func NewService(repo *Repository, encryptor *security.Encryptor, indexPepper string) *Service {
@@ -80,35 +99,45 @@ func (s *Service) Get(ctx context.Context, id int64, scope rbac.EffectiveScope) 
 	return &list[0], nil
 }
 
-func (s *Service) Create(ctx context.Context, scope rbac.EffectiveScope, input CandidateInput, actorID int64) (int64, error) {
+func (s *Service) Create(ctx context.Context, scope rbac.EffectiveScope, input CandidateInput, actorID int64, requestSource string) (int64, error) {
 	if !scope.AllowsAny(input.InstitutionID, input.DepartmentID, input.TeamID) {
-		return 0, errors.New("candidate out of allowed data scope")
+		return 0, ErrAuthScopeDenied
 	}
 	tx, err := s.repo.BeginTx(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	duplicateOutOfScope, err := s.duplicateTargetOutOfScope(ctx, tx, scope, input)
+	if err != nil {
+		return 0, err
+	}
+	if duplicateOutOfScope {
+		return 0, ErrAuthScopeDenied
+	}
 	id, err := s.upsertByDeterministicRules(ctx, tx, input)
 	if err != nil {
 		return 0, err
 	}
 	created, _ := s.repo.GetByIDTx(ctx, tx, id)
-	_ = s.repo.WriteAuditTx(ctx, tx, id, "candidate_create_or_merge", nil, created, actorID)
+	_ = s.repo.WriteAuditTx(ctx, tx, id, "candidate_create_or_merge", requestSource, nil, created, actorID)
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	return id, nil
 }
 
-func (s *Service) Update(ctx context.Context, id int64, scope rbac.EffectiveScope, input CandidateInput, actorID int64) error {
+func (s *Service) Update(ctx context.Context, id int64, scope rbac.EffectiveScope, input CandidateInput, actorID int64, requestSource string) error {
+	if !scope.AllowsAny(input.InstitutionID, input.DepartmentID, input.TeamID) {
+		return ErrAuthScopeDenied
+	}
 	tx, err := s.repo.BeginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	if _, err := s.repo.GetByIDScoped(ctx, id, scope); err != nil {
-		return errors.New("candidate out of allowed data scope")
+		return ErrAuthScopeDenied
 	}
 	before, err := s.repo.GetByIDTx(ctx, tx, id)
 	if err != nil {
@@ -128,21 +157,21 @@ func (s *Service) Update(ctx context.Context, id int64, scope rbac.EffectiveScop
 		return err
 	}
 	after, _ := s.repo.GetByIDTx(ctx, tx, id)
-	_ = s.repo.WriteAuditTx(ctx, tx, id, "candidate_update", before, after, actorID)
+	_ = s.repo.WriteAuditTx(ctx, tx, id, "candidate_update", requestSource, before, after, actorID)
 	return tx.Commit()
 }
 
-func (s *Service) Merge(ctx context.Context, scope rbac.EffectiveScope, req MergeRequest, actorID int64) error {
+func (s *Service) Merge(ctx context.Context, scope rbac.EffectiveScope, req MergeRequest, actorID int64, requestSource string) error {
 	tx, err := s.repo.BeginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	if _, err := s.repo.GetByIDScoped(ctx, req.PrimaryCandidateID, scope); err != nil {
-		return errors.New("primary candidate out of allowed data scope")
+		return ErrAuthScopeDenied
 	}
 	if _, err := s.repo.GetByIDScoped(ctx, req.MergeCandidateID, scope); err != nil {
-		return errors.New("merge candidate out of allowed data scope")
+		return ErrAuthScopeDenied
 	}
 	primary, err := s.repo.GetByIDTx(ctx, tx, req.PrimaryCandidateID)
 	if err != nil {
@@ -187,13 +216,13 @@ func (s *Service) Merge(ctx context.Context, scope rbac.EffectiveScope, req Merg
 	}
 
 	after, _ := s.repo.GetByIDTx(ctx, tx, req.PrimaryCandidateID)
-	if err := s.repo.WriteAuditTx(ctx, tx, req.PrimaryCandidateID, "candidate_merge", before, after, actorID); err != nil {
+	if err := s.repo.WriteAuditTx(ctx, tx, req.PrimaryCandidateID, "candidate_merge", requestSource, before, after, actorID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func (s *Service) Import(ctx context.Context, scope rbac.EffectiveScope, file *multipart.FileHeader, actorID int64) (*ImportResult, error) {
+func (s *Service) Import(ctx context.Context, scope rbac.EffectiveScope, file *multipart.FileHeader, actorID int64, requestSource string) (*ImportResult, error) {
 	result := &ImportResult{}
 	f, err := file.Open()
 	if err != nil {
@@ -219,6 +248,15 @@ func (s *Service) Import(ctx context.Context, scope rbac.EffectiveScope, file *m
 		return nil, err
 	}
 	defer tx.Rollback()
+	if dupRow, denied, err := s.firstOutOfScopeDuplicateRow(ctx, tx, scope, rows); err != nil {
+		result.Failed++
+		result.Errors = append(result.Errors, ImportError{Row: dupRow, Reason: err.Error()})
+		return result, err
+	} else if denied {
+		result.Failed++
+		result.Errors = append(result.Errors, ImportError{Row: dupRow, Reason: "AUTH_SCOPE_DENIED: duplicate target out of allowed data scope"})
+		return result, ErrAuthScopeDenied
+	}
 	for i, row := range rows {
 		if _, err := s.upsertByDeterministicRules(ctx, tx, row); err != nil {
 			result.Failed++
@@ -230,10 +268,23 @@ func (s *Service) Import(ctx context.Context, scope rbac.EffectiveScope, file *m
 	if err := s.repo.WriteImportBatchTx(ctx, tx, file.Filename, result, actorID); err != nil {
 		return nil, err
 	}
-	if err := s.repo.WriteAuditTx(ctx, tx, 0, "candidate_import", nil, result, actorID); err != nil {
+	if err := s.repo.WriteAuditTx(ctx, tx, 0, "candidate_import", requestSource, nil, result, actorID); err != nil {
 		return nil, err
 	}
 	return result, tx.Commit()
+}
+
+func (s *Service) firstOutOfScopeDuplicateRow(ctx context.Context, tx *sql.Tx, scope rbac.EffectiveScope, rows []CandidateInput) (int, bool, error) {
+	for i, row := range rows {
+		duplicateOutOfScope, err := s.duplicateTargetOutOfScope(ctx, tx, scope, row)
+		if err != nil {
+			return i + 1, false, err
+		}
+		if duplicateOutOfScope {
+			return i + 1, true, nil
+		}
+	}
+	return 0, false, nil
 }
 
 func prevalidateImportRows(rows []CandidateInput, scope rbac.EffectiveScope, result *ImportResult) {
@@ -337,6 +388,21 @@ func (s *Service) upsertByDeterministicRules(ctx context.Context, tx *sql.Tx, in
 		return 0, err
 	}
 	return existing.ID, nil
+}
+
+func (s *Service) duplicateTargetOutOfScope(ctx context.Context, tx *sql.Tx, scope rbac.EffectiveScope, input CandidateInput) (bool, error) {
+	row, err := s.inputToRow(input)
+	if err != nil {
+		return false, err
+	}
+	existing, err := s.repo.FindDuplicateTx(ctx, tx, row.PhoneIdx, row.IDNumberIdx)
+	if err != nil {
+		return false, err
+	}
+	if existing == nil {
+		return false, nil
+	}
+	return !scope.AllowsAny(existing.InstitutionID, existing.DepartmentID, existing.TeamID), nil
 }
 
 func mergeRows(old candidateRow, incoming candidateRow) candidateRow {

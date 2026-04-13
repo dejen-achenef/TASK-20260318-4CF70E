@@ -11,8 +11,10 @@ const staticCatalog = [
   { label: "Cases", path: "/cases" },
   { label: "Compliance", path: "/compliance", aliases: ["/qualifications"] },
   { label: "Talent Matching", path: "/matching" },
+  { label: "Fees", path: "/fees", aliases: ["/fees"] },
   { label: "Files", path: "/files", aliases: ["/files"] },
   { label: "Audit Logs", path: "/audit", aliases: ["/audit-logs"] },
+  { label: "RBAC Administration", path: "/rbac-admin", aliases: ["/rbac-admin"] },
   { label: "RBAC Debug", path: "/rbac-debug" },
 ];
 

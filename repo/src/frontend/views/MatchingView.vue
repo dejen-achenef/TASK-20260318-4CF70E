@@ -10,8 +10,8 @@
       <input v-model.number="payload.skillsWeight" type="number" min="0" max="100" placeholder="Skills" />
       <input v-model.number="payload.experienceWeight" type="number" min="0" max="100" placeholder="Experience" />
       <input v-model.number="payload.educationWeight" type="number" min="0" max="100" placeholder="Education" />
-      <button @click="runCandidateToPosition">Match Positions</button>
-      <button @click="runPositionToCandidate">Match Candidates</button>
+      <button v-if="canMatchPositions" @click="runCandidateToPosition">Match Positions</button>
+      <button v-if="canMatchCandidates" @click="runPositionToCandidate">Match Candidates</button>
     </div>
 
     <div class="panels">
@@ -25,7 +25,9 @@
               <td>{{ row.name }}</td>
               <td><strong>{{ row.score }}</strong></td>
               <td>{{ (row.reasons || []).join(" | ") }}</td>
-              <td><button @click="loadSimilar(row.entity_id)">Similar</button></td>
+              <td>
+                <button v-if="showSimilarButton" @click="loadSimilar(row.entity_id)">Similar</button>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -42,12 +44,21 @@
 </template>
 
 <script setup>
-import { reactive, ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import { matchCandidates, matchPositions, recommendCandidates, recommendPositions } from "../services/api";
 import EmptyState from "../components/EmptyState.vue";
 import { useUiStore } from "../stores/uiStore";
+import { useAuthStore } from "../stores/authStore";
 
 const ui = useUiStore();
+const auth = useAuthStore();
+const perms = computed(() => new Set(auth.user?.permissions ?? []));
+const canMatchPositions = computed(() => perms.value.has("match:positions"));
+const canMatchCandidates = computed(() => perms.value.has("match:candidates"));
+const showSimilarButton = computed(() => {
+  if (mode.value === "candidate") return perms.value.has("recommend:candidates");
+  return perms.value.has("recommend:positions");
+});
 const mode = ref("position");
 const skillText = ref("");
 const results = ref([]);
@@ -99,7 +110,10 @@ async function runPositionToCandidate() {
 
 async function loadSimilar(id) {
   try {
-    const resp = mode.value === "candidate" ? await recommendCandidates(id) : await recommendPositions(id);
+    const resp =
+      mode.value === "candidate"
+        ? await recommendCandidates(id)
+        : await recommendPositions(id);
     similar.value = resp.data ?? [];
   } catch (e) {
     ui.error(e?.response?.data?.message ?? "Failed to load recommendations.");

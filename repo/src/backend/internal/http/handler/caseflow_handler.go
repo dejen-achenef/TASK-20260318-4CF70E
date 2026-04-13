@@ -23,7 +23,7 @@ func (h *CaseFlowHandler) Create(c *gin.Context) {
 		response.JSON(c, http.StatusBadRequest, "CASE_INVALID_REQUEST", "invalid request body", nil)
 		return
 	}
-	item, duplicateBlocked, err := h.service.Create(c.Request.Context(), user.Scopes, user.UserID, in)
+	item, duplicateBlocked, err := h.service.Create(c.Request.Context(), user.Scopes, user.UserID, in, requestSource(c))
 	if err != nil {
 		if strings.Contains(err.Error(), "out of allowed data scope") {
 			response.JSON(c, http.StatusForbidden, "AUTH_SCOPE_DENIED", "data scope denied", nil)
@@ -82,7 +82,7 @@ func (h *CaseFlowHandler) Assign(c *gin.Context) {
 		response.JSON(c, http.StatusBadRequest, "CASE_INVALID_REQUEST", "invalid request body", nil)
 		return
 	}
-	if err := h.service.Assign(c.Request.Context(), user.Scopes, user.UserID, id, in); err != nil {
+	if err := h.service.Assign(c.Request.Context(), user.Scopes, user.UserID, id, in, requestSource(c)); err != nil {
 		if strings.Contains(err.Error(), "out of allowed data scope") {
 			response.JSON(c, http.StatusForbidden, "AUTH_SCOPE_DENIED", "data scope denied", nil)
 			return
@@ -105,7 +105,7 @@ func (h *CaseFlowHandler) ChangeStatus(c *gin.Context) {
 		response.JSON(c, http.StatusBadRequest, "CASE_INVALID_REQUEST", "invalid request body", nil)
 		return
 	}
-	if err := h.service.ChangeStatus(c.Request.Context(), user.Scopes, user.UserID, id, in); err != nil {
+	if err := h.service.ChangeStatus(c.Request.Context(), user.Scopes, user.UserID, id, in, requestSource(c)); err != nil {
 		if strings.Contains(err.Error(), "out of allowed data scope") {
 			response.JSON(c, http.StatusForbidden, "AUTH_SCOPE_DENIED", "data scope denied", nil)
 			return
@@ -128,8 +128,8 @@ func (h *CaseFlowHandler) AddRecord(c *gin.Context) {
 		response.JSON(c, http.StatusBadRequest, "CASE_INVALID_REQUEST", "invalid request body", nil)
 		return
 	}
-	if err := h.service.AddRecord(c.Request.Context(), user.Scopes, user.UserID, id, in); err != nil {
-		if strings.Contains(err.Error(), "out of allowed data scope") {
+	if err := h.service.AddRecord(c.Request.Context(), user.Scopes, user.UserID, id, in, requestSource(c)); err != nil {
+		if strings.Contains(err.Error(), "out of allowed data scope") || strings.Contains(err.Error(), "linkage not allowed") {
 			response.JSON(c, http.StatusForbidden, "AUTH_SCOPE_DENIED", "data scope denied", nil)
 			return
 		}

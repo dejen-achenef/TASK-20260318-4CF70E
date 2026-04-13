@@ -1,6 +1,7 @@
 package fileplatform
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -10,11 +11,13 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -28,6 +31,18 @@ var (
 
 var allowedExt = map[string]struct{}{
 	".json": {}, ".pdf": {}, ".png": {}, ".jpg": {}, ".jpeg": {}, ".txt": {}, ".csv": {}, ".doc": {}, ".docx": {},
+}
+
+var allowedMimeByExt = map[string][]string{
+	".pdf":  {"application/pdf"},
+	".png":  {"image/png"},
+	".jpg":  {"image/jpeg"},
+	".jpeg": {"image/jpeg"},
+	".txt":  {"text/plain", "application/octet-stream"},
+	".csv":  {"text/plain", "text/csv", "application/octet-stream"},
+	".json": {"application/json", "text/plain"},
+	".doc":  {"application/octet-stream"},
+	".docx": {"application/zip"},
 }
 
 type Service struct {
@@ -178,6 +193,10 @@ func (s *Service) Complete(ctx context.Context, uploadID string, actorID int64, 
 	tempPath := filepath.Join(s.tempDir, uploadID)
 	finalTemp := filepath.Join(tempPath, "assembled.bin")
 	if err := assembleChunks(tx, uploadID, tempPath, finalTemp); err != nil {
+		return nil, err
+	}
+	if err := validateFileContent(finalTemp, fileName); err != nil {
+		_, _ = tx.ExecContext(ctx, "UPDATE file_upload_sessions SET status='failed', updated_at=NOW() WHERE upload_id=?", uploadID)
 		return nil, err
 	}
 
@@ -602,6 +621,71 @@ func fileSize(path string) int64 {
 		return 0
 	}
 	return info.Size()
+}
+
+func validateFileContent(path, fileName string) error {
+	ext := strings.ToLower(filepath.Ext(fileName))
+	if _, ok := allowedExt[ext]; !ok {
+		return errors.New("file extension not allowed")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	header := make([]byte, 512)
+	n, err := f.Read(header)
+	if err != nil && err != io.EOF {
+		return err
+	}
+	header = header[:n]
+	detected := http.DetectContentType(header)
+	if !mimeAllowedForExt(ext, detected) {
+		return errors.New("file content does not match extension")
+	}
+	if ext == ".pdf" && !bytes.HasPrefix(header, []byte("%PDF-")) {
+		return errors.New("file content does not match extension")
+	}
+	if ext == ".png" && (len(header) < 8 || !bytes.Equal(header[:8], []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a})) {
+		return errors.New("file content does not match extension")
+	}
+	if (ext == ".jpg" || ext == ".jpeg") && (len(header) < 3 || header[0] != 0xff || header[1] != 0xd8 || header[2] != 0xff) {
+		return errors.New("file content does not match extension")
+	}
+	if ext == ".docx" {
+		if len(header) < 4 || !bytes.Equal(header[:4], []byte{'P', 'K', 0x03, 0x04}) {
+			return errors.New("file content does not match extension")
+		}
+	}
+	if ext == ".json" || ext == ".txt" || ext == ".csv" {
+		body, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		if !utf8.Valid(body) {
+			return errors.New("file content does not match extension")
+		}
+		if ext == ".json" {
+			var dst interface{}
+			if err := json.Unmarshal(body, &dst); err != nil {
+				return errors.New("file content does not match extension")
+			}
+		}
+	}
+	return nil
+}
+
+func mimeAllowedForExt(ext, mime string) bool {
+	allowed, ok := allowedMimeByExt[ext]
+	if !ok {
+		return false
+	}
+	for _, m := range allowed {
+		if m == mime {
+			return true
+		}
+	}
+	return false
 }
 
 func queryAllRows(ctx context.Context, db *sql.DB, table string) ([]map[string]interface{}, error) {

@@ -1,6 +1,4 @@
 # Workspace-level ignores
-.tmp
-.tmp/
 
 # Project artifacts under repo/
 repo/node_modules/

@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"time"
 
 	"pharma-compliance-platform/src/backend/internal/rbac"
@@ -16,10 +18,81 @@ type Repository struct{ db *sql.DB }
 func NewRepository(db *sql.DB) *Repository { return &Repository{db: db} }
 func (r *Repository) BeginTx(ctx context.Context) (*sql.Tx, error) { return r.db.BeginTx(ctx, nil) }
 
-func BuildFingerprint(actorID int64, in CaseCreateInput) string {
-	payload := fmt.Sprintf("%d|%d|%d|%d|%s|%s|%d|%s", actorID, in.InstitutionID, in.DepartmentID, in.TeamID, in.Title, in.Description, in.ReporterID, in.ReporterName)
+func normalizeText(in string) string {
+	parts := strings.Fields(strings.ToLower(strings.TrimSpace(in)))
+	return strings.Join(parts, " ")
+}
+
+func BuildFingerprint(in CaseCreateInput) string {
+	payload := fmt.Sprintf("%d|%d|%d|%s|%s|%d|%s",
+		in.InstitutionID,
+		in.DepartmentID,
+		in.TeamID,
+		normalizeText(in.Title),
+		normalizeText(in.Description),
+		in.ReporterID,
+		normalizeText(in.ReporterName),
+	)
 	sum := sha256.Sum256([]byte(payload))
 	return hex.EncodeToString(sum[:])
+}
+
+func resolveClaimedCasePK(casePK sql.NullInt64) (int64, bool) {
+	if !casePK.Valid || casePK.Int64 == 0 {
+		return 0, true
+	}
+	return casePK.Int64, false
+}
+
+func withinRollingFiveMinuteWindow(lastSeen, now time.Time) bool {
+	return !lastSeen.Before(now.UTC().Add(-5 * time.Minute))
+}
+
+func (r *Repository) ClaimFingerprintTx(ctx context.Context, tx *sql.Tx, fp string, now time.Time) (bool, int64, bool, error) {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO case_request_fingerprints(fingerprint, case_pk, last_seen_at, created_at)
+		VALUES (?, NULL, ?, NOW())`, fp, now.UTC())
+	if err == nil {
+		return true, 0, false, nil
+	}
+	if !isDuplicateKeyErr(err) {
+		return false, 0, false, err
+	}
+	var casePK sql.NullInt64
+	var lastSeen time.Time
+	if err := tx.QueryRowContext(ctx, `
+		SELECT case_pk, last_seen_at
+		FROM case_request_fingerprints
+		WHERE fingerprint = ?
+		FOR UPDATE`, fp).Scan(&casePK, &lastSeen); err != nil {
+		if err == sql.ErrNoRows {
+			return false, 0, true, nil
+		}
+		return false, 0, false, err
+	}
+	if casePK.Valid && !withinRollingFiveMinuteWindow(lastSeen, now) {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE case_request_fingerprints
+			SET case_pk = NULL, last_seen_at = ?, created_at = NOW()
+			WHERE fingerprint = ?`, now.UTC(), fp); err != nil {
+			return false, 0, false, err
+		}
+		return true, 0, false, nil
+	}
+	caseID, inProgress := resolveClaimedCasePK(casePK)
+	return false, caseID, inProgress, nil
+}
+
+func isDuplicateKeyErr(err error) bool {
+	return strings.Contains(strings.ToLower(err.Error()), "duplicate")
+}
+
+func (r *Repository) BindFingerprintCaseTx(ctx context.Context, tx *sql.Tx, fp string, now time.Time, casePK int64) error {
+	_, err := tx.ExecContext(ctx, `
+		UPDATE case_request_fingerprints
+		SET case_pk = ?, last_seen_at = ?, created_at = NOW()
+		WHERE fingerprint = ?`, casePK, now.UTC(), fp)
+	return err
 }
 
 func (r *Repository) SeenRecentFingerprintTx(ctx context.Context, tx *sql.Tx, fp string, now time.Time) (bool, int64, error) {
@@ -115,20 +188,43 @@ func (r *Repository) AddRecordTx(ctx context.Context, tx *sql.Tx, casePK int64, 
 	if err != nil {
 		return err
 	}
-	if in.AttachmentPath != "" {
+	if in.AttachmentFileID > 0 {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO case_attachments(case_pk, record_id, file_path, archived_at)
-			VALUES (?, ?, ?, NOW())`, casePK, recordID, in.AttachmentPath); err != nil {
+			INSERT INTO case_attachments(case_pk, record_id, file_id, archived_at)
+			VALUES (?, ?, ?, NOW())`, casePK, recordID, in.AttachmentFileID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (r *Repository) WriteAuditTx(ctx context.Context, tx *sql.Tx, entityID int64, action string, before, after, reason interface{}, actorID int64) error {
+func (r *Repository) HasFileReferenceForCaseTx(ctx context.Context, tx *sql.Tx, casePK, fileID int64, actorID int64) (bool, error) {
+	var count int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(1)
+		FROM file_objects fo
+		INNER JOIN file_references fr ON fr.file_id = fo.id
+		INNER JOIN case_ledger cl ON cl.id = fr.entity_id
+		WHERE fo.id = ?
+		  AND fo.created_by = ?
+		  AND fr.entity_type = 'case'
+		  AND fr.entity_id = ?
+		  AND (
+			cl.institution_id IN (SELECT value_id FROM user_scope_filter WHERE scope_type='institution')
+			OR cl.department_id IN (SELECT value_id FROM user_scope_filter WHERE scope_type='department')
+			OR cl.team_id IN (SELECT value_id FROM user_scope_filter WHERE scope_type='team')
+		  )`, fileID, actorID, casePK).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func (r *Repository) WriteAuditTx(ctx context.Context, tx *sql.Tx, entityID int64, action, source string, before, after, reason interface{}, actorID int64) error {
+	beforeJSON, _ := json.Marshal(before)
+	afterJSON, _ := json.Marshal(after)
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO audit_logs(entity_type, entity_id, action, source, snapshot_before, snapshot_after, actor_user_id, created_at)
-		VALUES ('case', ?, ?, 'caseflow', ?, ?, ?, NOW())`, entityID, action, fmt.Sprint(before), fmt.Sprint(after), actorID)
+		VALUES ('case', ?, ?, ?, ?, ?, ?, NOW())`, entityID, action, source, string(beforeJSON), string(afterJSON), actorID)
 	_ = reason
 	return err
 }
@@ -257,7 +353,7 @@ func (r *Repository) GetDetailByIDScoped(ctx context.Context, scope rbac.Effecti
 	}
 
 	attRows, err := r.db.QueryContext(ctx, `
-		SELECT record_id, file_path, DATE_FORMAT(archived_at, '%Y-%m-%dT%H:%i:%sZ')
+		SELECT record_id, file_id, DATE_FORMAT(archived_at, '%Y-%m-%dT%H:%i:%sZ')
 		FROM case_attachments WHERE case_pk=? ORDER BY id DESC`, id)
 	if err != nil {
 		return nil, err
@@ -265,7 +361,7 @@ func (r *Repository) GetDetailByIDScoped(ctx context.Context, scope rbac.Effecti
 	defer attRows.Close()
 	for attRows.Next() {
 		var att CaseAttachment
-		if err := attRows.Scan(&att.RecordID, &att.FilePath, &att.ArchivedAt); err != nil {
+		if err := attRows.Scan(&att.RecordID, &att.FileID, &att.ArchivedAt); err != nil {
 			return nil, err
 		}
 		detail.Attachments = append(detail.Attachments, att)

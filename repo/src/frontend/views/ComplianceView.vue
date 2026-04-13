@@ -61,8 +61,11 @@
 import { onMounted, reactive, ref } from "vue";
 import { complianceAlerts, createQualification, deactivateQualification, listQualifications, restrictionCheck, updateQualification } from "../services/api";
 import { useUiStore } from "../stores/uiStore";
+import { useAuthStore } from "../stores/authStore";
+import { resolveScopeSelection } from "../utils/scope";
 
 const ui = useUiStore();
+const auth = useAuthStore();
 const qualifications = ref([]);
 const alerts = ref([]);
 const formOpen = ref(false);
@@ -81,15 +84,17 @@ async function loadData() {
 }
 
 function openForm(row = null) {
+  const scope = resolveScopeSelection(auth.user, row ?? {});
   Object.assign(form, row ?? {
     id: null, entity_type: "client", entity_id: 1, certificate_no: "", status: "active",
     valid_from: new Date().toISOString(), valid_to: new Date(Date.now() + 30 * 86400000).toISOString(),
-    institution_id: 1, department_id: 1, team_id: 1,
+    ...scope,
   });
   formOpen.value = true;
 }
 
 async function submitQualification() {
+  const scope = resolveScopeSelection(auth.user, form);
   const payload = {
     entity_type: form.entity_type,
     entity_id: Number(form.entity_id),
@@ -97,9 +102,9 @@ async function submitQualification() {
     status: form.status,
     valid_from: form.valid_from,
     valid_to: form.valid_to,
-    institution_id: Number(form.institution_id || 1),
-    department_id: Number(form.department_id || 1),
-    team_id: Number(form.team_id || 1),
+    institution_id: scope.institution_id,
+    department_id: scope.department_id,
+    team_id: scope.team_id,
   };
   try {
     if (form.id) await updateQualification(form.id, payload);

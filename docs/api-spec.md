@@ -19,6 +19,7 @@
   - desensitized in list responses
 - Multi-step write operations must run in DB transactions with full rollback on failure.
 - Case ID generation must happen in the same transaction as case creation.
+- Duplicate case protection is payload-scoped (not actor-scoped): equivalent business payloads are blocked for 5 minutes across operators.
 
 ## Standard Response
 
@@ -31,12 +32,20 @@
 }
 ```
 
-Error:
+Error (scope / RBAC denial examples; handlers use these codes today):
 
 ```json
 {
-  "code": "FORBIDDEN_SCOPE",
+  "code": "AUTH_SCOPE_DENIED",
   "message": "data scope denied",
+  "details": {}
+}
+```
+
+```json
+{
+  "code": "AUTH_ROLE_DENIED",
+  "message": "role permission denied",
   "details": {}
 }
 ```
@@ -55,7 +64,7 @@ Error:
 ## RBAC and Scope
 
 - `GET /rbac/menus`
-  - returns visible menus for current user
+  - returns visible menus for current user (paths align with frontend routes, e.g. `/qualifications` for Compliance, `/candidates` for Recruitment, `/fees` for Fees, `/rbac-admin` for RBAC Administration)
 - `GET /rbac/effective-scope`
   - returns merged institution/department/team scope (union model)
 - `POST /rbac/users/{id}/roles`
@@ -69,6 +78,7 @@ Error:
   - bulk import resumes from local files
   - validates schema, supports custom fields and tags
   - validates each row against caller data scope
+  - duplicate-collision target must also be in caller scope; otherwise returns `403 AUTH_SCOPE_DENIED`
   - atomic behavior: any invalid/out-of-scope row fails full batch commit
 - `GET /candidates`
   - filters: keyword, skills, education, experience, updated_at
@@ -81,8 +91,10 @@ Error:
     - `data.pagination`: `{ page, page_size, total, total_pages }`
 - `POST /candidates`
   - create candidate
+  - duplicate-collision target must be in caller scope; otherwise returns `403 AUTH_SCOPE_DENIED`
 - `PUT /candidates/{id}`
   - update candidate structured fields
+  - scope fields in payload must remain within caller scope; out-of-scope reassignment returns `403 AUTH_SCOPE_DENIED`
 - `POST /candidates/merge`
   - merge duplicates by phone or ID number
   - transactional; conflict rule: latest non-empty wins for mutable fields
@@ -108,6 +120,7 @@ Error:
 - `GET /qualifications`
 - `POST /qualifications`
 - `PUT /qualifications/{id}`
+  - payload scope fields must remain within caller scope; out-of-scope reassignment returns `403 AUTH_SCOPE_DENIED`
 - `POST /qualifications/{id}/deactivate`
   - manual deactivation
 - `GET /compliance/alerts`
@@ -118,12 +131,14 @@ Error:
   - validates prescription attachment and 7-day purchase limits
   - validates target client is inside caller scope before checks/writes
   - transactional enforcement
+  - unknown `medication_id` (no row in `medication_restrictions`): rejected before any purchase insert; response `400` with code `RESTRICTION_CHECK_FAILED` and message containing `unknown medication_id` (see `compliance_handler.RestrictionCheck` / `compliance.Service.CheckRestrictions`)
 
 ## Cases
 
 - `POST /cases`
   - creates case with mandatory fields
-  - blocks duplicate submission within 5 minutes by request fingerprint
+  - blocks duplicate submission within 5 minutes by normalized business fingerprint across all operators
+  - concurrent duplicate submissions are deterministic: if an equivalent payload is already being claimed and `case_pk` is not yet bound, request returns duplicate conflict instead of server error
   - generates case ID format: `YYYYMMDD-institution-6digit`
   - all in one transaction
 - `GET /cases`
@@ -136,11 +151,13 @@ Error:
   - FSM transition validation
 - `POST /cases/{id}/records`
   - append processing record
+  - attachment must use `attachment_file_id` linked through `file_references` (`entity_type=case`, matching case id), and must satisfy scope + ownership checks
 
 ## Files and Attachments
 
 - `POST /files/upload/init`
   - create chunked upload session
+  - accepts either full linked reference (`module_name` + `entity_type` + `entity_id`) or fully unlinked upload (all empty/zero)
   - validates linked entity reference shape and scope at init
 - `POST /files/upload/chunk`
   - upload chunk
@@ -148,6 +165,7 @@ Error:
 - `POST /files/upload/complete`
   - finalize file, compute SHA256, deduplicate
   - enforces upload ownership and re-validates reference scope before writing file references
+  - validates extension against MIME/signature/content; extension/content mismatch fails completion
   - out-of-scope or non-owned session returns `403 AUTH_SCOPE_DENIED`
 - `GET /files/{id}`
   - reads scoped file metadata (without internal storage path exposure)
@@ -165,6 +183,7 @@ Error:
 - `PUT /fees/{id}`
   - update fee entry (audited before/after snapshot)
   - object-level authorization is based on the stored fee row (resolved by ID), not request payload scope fields
+  - payload scope fields must stay within caller scope; out-of-scope reassignment returns `403 AUTH_SCOPE_DENIED`
   - out-of-scope target fee returns `403 AUTH_SCOPE_DENIED`
 
 ## Audit Logs
@@ -175,4 +194,4 @@ Error:
   - export logs
 - append-only policy:
   - no update/delete audit APIs
-  - records include operator, time, request source metadata, before/after
+  - records include operator, time, request source metadata (`client_ip|route|request_id`), before/after

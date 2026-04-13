@@ -3,6 +3,7 @@ package compliance
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -99,7 +100,7 @@ func (r *Repository) ListQualificationsByScope(ctx context.Context, scope rbac.E
 	return out, nil
 }
 
-func (r *Repository) CreateQualificationTx(ctx context.Context, tx *sql.Tx, q qualificationRow, actorID int64) (int64, error) {
+func (r *Repository) CreateQualificationTx(ctx context.Context, tx *sql.Tx, q qualificationRow, actorID int64, requestSource string) (int64, error) {
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO qualifications(entity_type, entity_id, certificate_no, status, valid_from, valid_to, institution_id, department_id, team_id, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
@@ -115,16 +116,20 @@ func (r *Repository) CreateQualificationTx(ctx context.Context, tx *sql.Tx, q qu
 	if err := r.InsertHistoryTx(ctx, tx, id, "create", nil, q.Status, actorID, "qualification created"); err != nil {
 		return 0, err
 	}
+	afterJSON, _ := json.Marshal(qualificationAuditSnapshot(q))
 	_, _ = tx.ExecContext(ctx, `
 		INSERT INTO audit_logs(entity_type, entity_id, action, source, snapshot_before, snapshot_after, actor_user_id, created_at)
-		VALUES ('qualification', ?, 'qualification_create', 'compliance', NULL, ?, ?, NOW())`,
-		id, q.Status, actorID)
+		VALUES ('qualification', ?, 'qualification_create', ?, NULL, ?, ?, NOW())`,
+		id, requestSource, string(afterJSON), actorID)
 	return id, nil
 }
 
-func (r *Repository) UpdateQualificationTx(ctx context.Context, tx *sql.Tx, id int64, q qualificationRow, actorID int64) error {
-	prevStatus := ""
-	_ = tx.QueryRowContext(ctx, "SELECT status FROM qualifications WHERE id = ?", id).Scan(&prevStatus)
+func (r *Repository) UpdateQualificationTx(ctx context.Context, tx *sql.Tx, id int64, q qualificationRow, actorID int64, requestSource string) error {
+	var prev qualificationRow
+	_ = tx.QueryRowContext(ctx, `
+		SELECT id, entity_type, entity_id, certificate_no, status, valid_from, valid_to, institution_id, department_id, team_id
+		FROM qualifications WHERE id = ?`, id).
+		Scan(&prev.ID, &prev.EntityType, &prev.EntityID, &prev.CertificateNo, &prev.Status, &prev.ValidFrom, &prev.ValidTo, &prev.InstitutionID, &prev.DepartmentID, &prev.TeamID)
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE qualifications
 		SET entity_type=?, entity_id=?, certificate_no=?, status=?, valid_from=?, valid_to=?, institution_id=?, department_id=?, team_id=?, updated_at=NOW()
@@ -133,30 +138,53 @@ func (r *Repository) UpdateQualificationTx(ctx context.Context, tx *sql.Tx, id i
 	); err != nil {
 		return err
 	}
-	if err := r.InsertHistoryTx(ctx, tx, id, "update", prevStatus, q.Status, actorID, "qualification updated"); err != nil {
+	if err := r.InsertHistoryTx(ctx, tx, id, "update", prev.Status, q.Status, actorID, "qualification updated"); err != nil {
 		return err
 	}
+	beforeJSON, _ := json.Marshal(qualificationAuditSnapshot(prev))
+	afterJSON, _ := json.Marshal(qualificationAuditSnapshot(q))
 	_, _ = tx.ExecContext(ctx, `
 		INSERT INTO audit_logs(entity_type, entity_id, action, source, snapshot_before, snapshot_after, actor_user_id, created_at)
-		VALUES ('qualification', ?, 'qualification_update', 'compliance', ?, ?, ?, NOW())`,
-		id, prevStatus, q.Status, actorID)
+		VALUES ('qualification', ?, 'qualification_update', ?, ?, ?, ?, NOW())`,
+		id, requestSource, string(beforeJSON), string(afterJSON), actorID)
 	return nil
 }
 
-func (r *Repository) DeactivateQualificationTx(ctx context.Context, tx *sql.Tx, id int64, reason string, actorID int64) error {
-	prevStatus := ""
-	_ = tx.QueryRowContext(ctx, "SELECT status FROM qualifications WHERE id = ?", id).Scan(&prevStatus)
+func (r *Repository) DeactivateQualificationTx(ctx context.Context, tx *sql.Tx, id int64, reason string, actorID int64, requestSource string) error {
+	var prev qualificationRow
+	_ = tx.QueryRowContext(ctx, `
+		SELECT id, entity_type, entity_id, certificate_no, status, valid_from, valid_to, institution_id, department_id, team_id
+		FROM qualifications WHERE id = ?`, id).
+		Scan(&prev.ID, &prev.EntityType, &prev.EntityID, &prev.CertificateNo, &prev.Status, &prev.ValidFrom, &prev.ValidTo, &prev.InstitutionID, &prev.DepartmentID, &prev.TeamID)
 	if _, err := tx.ExecContext(ctx, "UPDATE qualifications SET status='deactivated', updated_at=NOW() WHERE id=?", id); err != nil {
 		return err
 	}
-	if err := r.InsertHistoryTx(ctx, tx, id, "deactivate", prevStatus, string(StatusDeactivated), actorID, reason); err != nil {
+	if err := r.InsertHistoryTx(ctx, tx, id, "deactivate", prev.Status, string(StatusDeactivated), actorID, reason); err != nil {
 		return err
 	}
+	after := prev
+	after.Status = string(StatusDeactivated)
+	beforeJSON, _ := json.Marshal(qualificationAuditSnapshot(prev))
+	afterJSON, _ := json.Marshal(qualificationAuditSnapshot(after))
 	_, _ = tx.ExecContext(ctx, `
 		INSERT INTO audit_logs(entity_type, entity_id, action, source, snapshot_before, snapshot_after, actor_user_id, created_at)
-		VALUES ('qualification', ?, 'qualification_deactivate', 'compliance', ?, ?, ?, NOW())`,
-		id, prevStatus, string(StatusDeactivated), actorID)
+		VALUES ('qualification', ?, 'qualification_deactivate', ?, ?, ?, ?, NOW())`,
+		id, requestSource, string(beforeJSON), string(afterJSON), actorID)
 	return nil
+}
+
+func qualificationAuditSnapshot(q qualificationRow) map[string]interface{} {
+	return map[string]interface{}{
+		"entity_type":    q.EntityType,
+		"entity_id":      q.EntityID,
+		"certificate_no": q.CertificateNo,
+		"status":         q.Status,
+		"valid_from":     q.ValidFrom,
+		"valid_to":       q.ValidTo,
+		"institution_id": q.InstitutionID,
+		"department_id":  q.DepartmentID,
+		"team_id":        q.TeamID,
+	}
 }
 
 func (r *Repository) InsertHistoryTx(ctx context.Context, tx *sql.Tx, qualificationID int64, action string, fromStatus interface{}, toStatus string, actorID int64, reason string) error {

@@ -130,7 +130,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     entity_type VARCHAR(64) NOT NULL,
     entity_id BIGINT NOT NULL,
     action VARCHAR(64) NOT NULL,
-    source VARCHAR(64) NOT NULL DEFAULT 'system',
+    source VARCHAR(255) NOT NULL DEFAULT 'system',
     snapshot_before JSON NULL,
     snapshot_after JSON NULL,
     actor_user_id BIGINT NOT NULL,
@@ -278,9 +278,11 @@ CREATE INDEX idx_case_ledger_scope_status ON case_ledger(institution_id, departm
 CREATE TABLE IF NOT EXISTS case_request_fingerprints (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,
     fingerprint CHAR(64) NOT NULL,
-    case_pk BIGINT NOT NULL,
+    case_pk BIGINT NULL,
+    last_seen_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_case_fp_case FOREIGN KEY (case_pk) REFERENCES case_ledger(id),
+    UNIQUE KEY uk_case_fp_fingerprint (fingerprint),
     INDEX idx_case_fp_time (fingerprint, created_at)
 );
 
@@ -320,10 +322,11 @@ CREATE TABLE IF NOT EXISTS case_attachments (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,
     case_pk BIGINT NOT NULL,
     record_id BIGINT NOT NULL,
-    file_path VARCHAR(512) NOT NULL,
+    file_id BIGINT NOT NULL,
     archived_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_case_attachments_case FOREIGN KEY (case_pk) REFERENCES case_ledger(id),
-    CONSTRAINT fk_case_attachments_record FOREIGN KEY (record_id) REFERENCES case_records(id)
+    CONSTRAINT fk_case_attachments_record FOREIGN KEY (record_id) REFERENCES case_records(id),
+    CONSTRAINT fk_case_attachments_file FOREIGN KEY (file_id) REFERENCES file_objects(id)
 );
 
 CREATE TABLE IF NOT EXISTS case_timeline (

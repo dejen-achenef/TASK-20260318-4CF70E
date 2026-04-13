@@ -73,6 +73,7 @@
       <div class="grid">
         <input v-model="recordForm.record_type" placeholder="Record type" />
         <input v-model="recordForm.note" placeholder="Note" />
+        <input v-model.number="recordForm.attachment_file_id" type="number" placeholder="Attachment File ID (optional)" />
       </div>
       <div class="actions">
         <button @click="recordOpen=false">Cancel</button>
@@ -87,8 +88,11 @@ import { onMounted, reactive, ref } from "vue";
 import { addCaseRecord, assignCase, changeCaseStatus, createCase, getCase, listCases } from "../services/api";
 import EmptyState from "../components/EmptyState.vue";
 import { useUiStore } from "../stores/uiStore";
+import { useAuthStore } from "../stores/authStore";
+import { resolveScopeSelection } from "../utils/scope";
 
 const ui = useUiStore();
+const auth = useAuthStore();
 const cases = ref([]);
 const selectedCase = ref(null);
 const filters = reactive({ keyword: "", status: "", institution_id: 0 });
@@ -98,17 +102,17 @@ const statusOpen = ref(false);
 const recordOpen = ref(false);
 const actionCaseId = ref(0);
 const createForm = reactive({
-  institution_id: 1,
-  department_id: 1,
-  team_id: 1,
+  institution_id: 0,
+  department_id: 0,
+  team_id: 0,
   title: "",
   description: "",
-  reporter_id: 1,
+  reporter_id: 0,
   reporter_name: "",
 });
 const assignForm = reactive({ assignee_user_id: 1, assignee_name: "Operator" });
 const statusForm = reactive({ to_status: "assigned", reason: "UI status update" });
-const recordForm = reactive({ record_type: "processing", note: "Progress update" });
+const recordForm = reactive({ record_type: "processing", note: "Progress update", attachment_file_id: 0 });
 
 onMounted(loadCases);
 
@@ -122,12 +126,20 @@ async function loadCases() {
 }
 
 function openCreate() {
+  const scope = resolveScopeSelection(auth.user);
+  Object.assign(createForm, scope, {
+    reporter_id: Number(auth.user?.user_id || 0),
+    reporter_name: auth.user?.username || "",
+  });
   createOpen.value = true;
 }
 
 async function submitCreate() {
   try {
-    await createCase({ ...createForm });
+    const ok = await ui.askConfirm("Create Case", "Submit this new case record with the current scope?", "Create");
+    if (!ok) return;
+    const scope = resolveScopeSelection(auth.user, createForm);
+    await createCase({ ...createForm, ...scope });
     createOpen.value = false;
     ui.success("Case created.");
     await loadCases();
@@ -152,6 +164,8 @@ async function assignCaseAction(id) {
 
 async function submitAssign() {
   try {
+    const ok = await ui.askConfirm("Assign Case", `Confirm assignment update for case #${actionCaseId.value}?`, "Assign");
+    if (!ok) return;
     await assignCase(actionCaseId.value, { assignee_user_id: Number(assignForm.assignee_user_id), assignee_name: assignForm.assignee_name, note: "Assigned from UI" });
     ui.success("Case assigned.");
     assignOpen.value = false;
@@ -168,6 +182,8 @@ async function statusCaseAction(id) {
 
 async function submitStatus() {
   try {
+    const ok = await ui.askConfirm("Change Case Status", `Apply status ${statusForm.to_status} for case #${actionCaseId.value}?`, "Update");
+    if (!ok) return;
     await changeCaseStatus(actionCaseId.value, { to_status: statusForm.to_status, reason: statusForm.reason });
     ui.success("Status changed.");
     statusOpen.value = false;
@@ -184,7 +200,13 @@ async function recordCaseAction(id) {
 
 async function submitRecord() {
   try {
-    await addCaseRecord(actionCaseId.value, { record_type: recordForm.record_type, note: recordForm.note, attachment_path: "" });
+    const ok = await ui.askConfirm("Add Case Record", `Confirm adding a new record to case #${actionCaseId.value}?`, "Add");
+    if (!ok) return;
+    await addCaseRecord(actionCaseId.value, {
+      record_type: recordForm.record_type,
+      note: recordForm.note,
+      attachment_file_id: Number(recordForm.attachment_file_id || 0),
+    });
     ui.success("Record added.");
     recordOpen.value = false;
   } catch (e) {
