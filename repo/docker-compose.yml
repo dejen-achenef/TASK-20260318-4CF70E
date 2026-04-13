@@ -1,0 +1,110 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: pharma-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: pharma
+      TZ: UTC
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./src/backend/internal/sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./src/backend/internal/sql/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -proot"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: pharma-backend
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      HTTP_ADDR: ":8080"
+      MYSQL_DSN: "root:root@tcp(mysql:3306)/pharma?parseTime=true"
+      FIELD_ENCRYPTION_KEY: "change-me-32-byte-encryption-key!!"
+      SECURE_INDEX_PEPPER: "change-me-index-pepper"
+      TOKEN_HASH_PEPPER: "change-me-token-pepper"
+      TZ: UTC
+    ports:
+      - "8080:8080"
+    volumes:
+      - backend_storage:/app/storage
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: pharma-frontend
+    depends_on:
+      backend:
+        condition: service_started
+    ports:
+      - "5173:80"
+    restart: unless-stopped
+
+  unit-tests:
+    profiles: ["test"]
+    image: golang:1.23-alpine
+    container_name: pharma-unit-tests
+    working_dir: /app
+    volumes:
+      - ./:/app
+    command: >
+      sh -c "apk add --no-cache bash grep coreutils &&
+      bash unit_tests/run_unit_tests.sh"
+
+  api-tests:
+    profiles: ["test"]
+    image: alpine:3.20
+    container_name: pharma-api-tests
+    depends_on:
+      mysql:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    working_dir: /app
+    environment:
+      BASE_URL: http://backend:8080/api/v1
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_USER: root
+      MYSQL_PASSWORD: root
+      MYSQL_DATABASE: pharma
+    volumes:
+      - ./:/app
+    command: >
+      sh -c "apk add --no-cache bash curl mysql-client grep sed coreutils &&
+      bash API_tests/run_api_tests.sh"
+
+  test-runner:
+    image: alpine:3.20
+    container_name: pharma-test-runner
+    depends_on:
+      mysql:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    working_dir: /app
+    environment:
+      BASE_URL: http://backend:8080/api/v1
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_USER: root
+      MYSQL_PASSWORD: root
+      MYSQL_DATABASE: pharma
+    volumes:
+      - ./:/app
+    command: >
+      sh -c "apk add --no-cache bash curl mysql-client grep sed coreutils go &&
+      bash run_tests.sh"
+
+volumes:
+  mysql_data:
+  backend_storage:

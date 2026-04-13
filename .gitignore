@@ -1,0 +1,11 @@
+# Workspace-level ignores
+.tmp
+.tmp/
+
+# Project artifacts under repo/
+repo/node_modules/
+repo/dist/
+repo/storage/
+repo/.tmp/
+repo/API_tests/*.log
+repo/unit_tests/*.log
